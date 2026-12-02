@@ -22,6 +22,7 @@ let totalSeconds = 0;
 let overrideSpeed = false;
 const vaderRunnerChance = 1 / 10; //This seems really wrong. 1/3 feels like 1/10
 let forceNextRunner = false;
+let forceDivebomber = false;
 let multishots = 0;
 const multishotsAwarded = 4;
 let multishotActive = function() { return multishots > 0; };
@@ -31,6 +32,7 @@ let justExitedFullscreen = false;
 const graphicsMode = { Normal: 1, LowGraphics: 2 }
 let selectedGraphicsMode = graphicsMode.Normal;
 let scoreRankManager = null;
+let priorProblemIx = null;
 
 let keybuffer = [];
 
@@ -53,10 +55,12 @@ function start() {
     if (selectedOperator === "ULTRA") {
         //Randomly select some facts for each of the four operators
         const numFactsPerOp = 8;
-        const randomFactGrid = () => {
+        const randomFactGrid = (isDivision = false) => {
             return {
                 factA: Math.floor(Math.random() * 13),
-                factB: Math.floor(Math.random() * 13)
+                factB: isDivision 
+                    ? Math.floor(Math.random() * 12) + 1 //Do not allow division by zero
+                    : Math.floor(Math.random() * 13)
             };
         };
         selectedProblems = [];
@@ -70,7 +74,7 @@ function start() {
                     f.factA = t.factA + t.factB;
                     f.factB = t.factB;
                 } else if (op === Operator.DIVISION) {
-                    const t = randomFactGrid();
+                    const t = randomFactGrid(true);
                     f.factA = t.factA * t.factB;
                     f.factB = t.factB;
                 }
@@ -105,6 +109,8 @@ function start() {
             factB: btn.getAttribute("data-fact-b")
         }));
     }
+    orbitDetails.numOrbiters = selectedOperator === "ULTRA" ? 6 : 4;
+
     document.getElementById('gameTitle').style.display = 'none';
     document.getElementById('gameContainer').style.display = 'block';
     document.body.addEventListener("keydown", keyListener);
@@ -117,6 +123,10 @@ function start() {
         document.getElementById("liveOldScores"), 
         document.getElementById("liveCurScore"),
         getHighScoresForSet(selectedSetName))
+    if (selectedSetName === "" && selectedOperator !== "ULTRA") 
+        scoreRankManager.hideRank(); 
+    else 
+        scoreRankManager.showRank();
     score = -1;
     incrementScore(); //Start score at 0
     resetBigScore();
@@ -127,6 +137,7 @@ function start() {
     priorScreenHeight = window.innerHeight;
     priorScreenWidth = window.innerWidth;
     lastGraphicsModeAutoSwitch = performance.now();
+    osk.enterState(osk.states.gameplay);
 
     //Construct turret
     setTurretOperatorSign(selectedOperator);
@@ -177,8 +188,29 @@ function gameLoop() {
         document.getElementById("gameContainer").classList.add("lowgraphics");
     }
 
-    let vaders = document.querySelectorAll("#gameContainer .vader");
+    const vaders = document.querySelectorAll("#gameContainer .vader");
     let incompleteVaders = Array.from(vaders).filter(v => !v.classList.contains("correct"));
+
+    //Select some random events per frame
+    let teleportVaderIx = -1;
+    let factChangeVaderIx = -1;
+    if (selectedOperator === "ULTRA") {
+        const teleportCutoff = now - ultraModeSettings.teleport.cooldown * 1000;
+        if (score >= ultraModeSettings.teleport.minScore
+                && Math.random() < ultraModeSettings.teleport.chance 
+                && incompleteVaders.length > 1
+                && ultraModeSettings.teleport.last < teleportCutoff) {
+            const activeVader = document.querySelector("#gameContainer .vader.active");
+            if (!activeVader.classList.contains("runner"))
+                teleportVaderIx = incompleteVaders.indexOf(activeVader);
+        }
+        if (score >= ultraModeSettings.factChangeMinScore
+                && Math.random() < ultraModeSettings.factChangeChance 
+                && incompleteVaders.length > 1) {
+            const inactiveVaders = incompleteVaders.filter(v => !v.classList.contains("active"));
+            factChangeVaderIx = Math.floor(Math.random() * inactiveVaders.length);
+        }
+    }
 
     //Spawn regular vader
     if (now - lastVaderSpawned > getDelay() || incompleteVaders.length === 0) {
@@ -188,7 +220,7 @@ function gameLoop() {
             hitCeiling += 4;
             //Award 4 extra points (in additon to the 1 point for solving each vader)
             score += extraPoints - 1; //Last extra point awarded in incrementScore()
-            playChimeSound();
+            playSound.chime();
             showScreenTip({ type: "clear", classname: "tipclear", text: "Clear! +" + extraPoints });
             incrementScore(); //Called here to refresh the score display
         }
@@ -228,7 +260,7 @@ function gameLoop() {
     //Move all vaders down
     const runnerSpeedBoost = () => {
         const r = document.querySelector(".runner");
-        if (r === null) return 0;
+        if (r === null || score > 60) return 0;
         let left = parseFloat(r.style.left);
         let dir = parseInt(r.getAttribute("data-dir"));
         if (dir < 0 && left < 0) return left * -1;
@@ -248,7 +280,7 @@ function gameLoop() {
         if (vader.classList.contains("runner")) {
             let left = parseFloat(vader.style.left);
             let direction = parseInt(vader.getAttribute("data-dir")) * -1;
-            let newLeft = left + speedNominal * direction + runnerSpeedBoost() / 50 * direction;
+            let newLeft = left + speedNominal * direction + runnerSpeedBoost() / 40 * direction;
             vader.style.left = newLeft + "px";
             if (vader.classList.contains("active") && !runnerOutOfBounds(vader).canBeActive) {
                 vader.classList.remove("active");
@@ -256,18 +288,33 @@ function gameLoop() {
             }
         } else {
             let top = parseFloat(vader.style.top || "-150");
-            if (top < 50 && score < 100) { //Do a fast slide-in so user doesn't have to wait
-                speedNominal = (50 - top) / 5 * speedNominal; //Hustle to get onto the screen
-                if (speedNominal < 0.2) speedNominal = 0.2; //Ensure a minimum speed
+            
+            if (vader.classList.contains("divebomb")) {
+                let boost = parseFloat(vader.getAttribute("data-boost"));
+                boostNominal = boost * window.innerHeight / 2160;
+                boost -= ultraModeSettings.divebomb.bleed;
+                const boostCap = -1 * window.innerHeight / 2160
+                if (boost < boostCap) boost = boostCap;
+                vader.setAttribute("data-boost", boost);
+                let boost2 = parseFloat(vader.getAttribute("data-boost2"));
+                boost2 += ultraModeSettings.divebomb.bleed / 100;
+                vader.setAttribute("data-boost2", boost2);
+                speedNominal += boostNominal + boost2;
+                vader.style.top = (top + speedNominal) + "px";
+            } else {
+                if (top < 50 && score < 100) { //Do a fast slide-in so user doesn't have to wait
+                    speedNominal = (50 - top) / 5 * speedNominal; //Hustle to get onto the screen
+                    if (speedNominal < 0.2) speedNominal = 0.2; //Ensure a minimum speed
+                }
+                vader.style.top = (top + speedNominal) + "px";
             }
-            vader.style.top = (top + speedNominal) + "px";
         }
 
-        //Adjust horizontal shift for regular vaders (from an incorrect value)
+        //Adjust horizontal shift for regular vaders (from an incorrect value, the "dodge")
         let hs = parseFloat(vader.getAttribute("data-horiz-speed")) || 0;
         if (hs !== 0) {
             hs *= 0.9; //Taper speed off each iteration
-            if (Math.abs(hs) < 0.001) hs = 0;
+            if (Math.abs(hs) < 0.01) hs = 0;
             if (hs === 0)
                 vader.removeAttribute("data-horiz-speed");
             else
@@ -276,6 +323,17 @@ function gameLoop() {
             let left = parseFloat(vader.style.left);
             left += hs;
             vader.style.left = left + "px";
+        }
+
+        //Teleport
+        if (teleportVaderIx > -1 && incompleteVaders[teleportVaderIx] === vader
+                && !vader.classList.contains("preTeleport")) {
+            teleportVader(vader);
+        }
+
+        //Fact change
+        if (factChangeVaderIx > -1 && incompleteVaders[factChangeVaderIx] === vader) {
+            console.log("Changing fact for vader", vader.getAttribute("data-id"));
         }
     }
 
@@ -308,8 +366,8 @@ function gameLoop() {
 
     //Autosolve (secret mode)
     if (autoSolve) {
-        let getSolution = (factA, factB) => {
-            switch (selectedOperator) {
+        let getSolution = (factA, factB, op) => {
+            switch (op) {
                 case Operator.ADDITION:         return factA + factB;
                 case Operator.SUBTRACTION:      return factA - factB;
                 case Operator.MULTIPLICATION:   return factA * factB;
@@ -330,7 +388,7 @@ function gameLoop() {
             autoSolveInProgress = true;
             let activeVader = document.querySelector("#gameContainer .vader.active");
             let facts = getFactsFromVader(activeVader);
-            let result = getSolution(facts.factA, facts.factB);
+            let result = getSolution(facts.factA, facts.factB, facts.op);
             let delay = 0;
             for (let c of result.toString()) {
                 setTimeout(() => { sendKeyPress(c); }, delay);
@@ -345,6 +403,56 @@ function gameLoop() {
 
     //Animate laser particles
     moveLaserParticles();
+}
+
+function teleportVader(vader) {
+    //Pick new left and top values. Left value must be lower than original
+    const oldTop = parseFloat(vader.style.top);
+    const oldLeft = parseFloat(vader.style.left);
+    const newTop = Math.random() * (oldTop - 10); //-10 ensures new position is higher
+    const newLeft = Math.random() * window.innerWidth * 0.8 + window.innerWidth * 0.1;
+    
+    //Prep for jump
+    vader.classList.add("preTeleport"); //1s "scrunch" animation
+    
+    //Schedule jump for 1s from now
+    setTimeout(function() {
+        //If player solved it in 1s, cancel jump
+        if (vader.classList.contains("correct") 
+                || !vader.classList.contains("active")
+                || !vader.classList.contains("preTeleport")) {
+            vader.classList.remove("preTeleport");
+            ultraModeSettings.teleport.last = performance.now();
+            return;
+        } 
+
+        //Move to new location
+        vader.style.left = newLeft + "px";
+        vader.style.top = newTop + "px";
+
+        //Remove active and select new active vader
+        vader.classList.remove("active");
+        const vaders = document.querySelectorAll("#gameContainer .vader");
+        for (const v of vaders) v.classList.remove("related");
+        getNextActiveVader(vader);
+
+        //Remove prep animation
+        vader.classList.add("postTeleport");
+        setTimeout(function() { 
+            vader.classList.remove("preTeleport");
+            vader.classList.remove("postTeleport");
+        }, 50);
+
+        //Draw teleportation particles
+        const g = document.getElementById("sparks");
+        const center = getVaderCenter(vader);
+        const offsetX = center.x - oldLeft;
+        const offsetY = center.y - oldTop;
+        createTeleportParticles(g, oldLeft + offsetX, oldTop + offsetY, newLeft + offsetX, newTop + offsetY);
+        createTeleportLandParticles(g, newLeft + offsetX, newTop + offsetY);
+        showScreenTip({ type: "point", classname: "tippoint", text: "!!", x: oldLeft, y: oldTop });
+        ultraModeSettings.teleport.last = performance.now();
+    }, 1000);
 }
 
 function sendKeyPress(key, targetGameplayBoard = true) {
@@ -369,18 +477,17 @@ function gameOver(vader) {
     let music = document.getElementById("gameMusic");
     music.volume = 0.1;
     showBigScore();
+    osk.enterState(osk.states.gameOver);
     setTimeout(() => {
         document.getElementById("gameOver").style.display = "block";
         document.getElementById("gameContainer").style.display = "none";
         document.body.removeEventListener("keydown", keyListener);
         document.body.classList.toggle("noscroll");
 
-        osk.toggleMode();
-
         //Show high scores
         const gameOverScreen = document.getElementById("highScoresGameOver");
         gameOverScreen.style.display = "block";
-        if (selectedSetName !== "") {
+        if (selectedSetName !== "" || selectedOperator === "ULTRA") {
             populateHighScoresUI();
             document.getElementById("noset").style.display = "none";
         } else {
@@ -408,8 +515,9 @@ function showBigScore() {
 }
 
 function spawnVader(id, init = false) {
-    let isRunner = () => {
-        const chance = (Math.random() / vaderRunnerChance);
+    const isRunner = () => {
+        const ultraRunnerBoost = selectedOperator === "ULTRA" ? ultraModeSettings.runnerChanceMultiplier : 1;
+        const chance = Math.random() / vaderRunnerChance * ultraRunnerBoost;
         let msg = chance + "";
         if (!init && container.querySelectorAll(".runner").length === 0 
                 && !multishotActive()
@@ -419,8 +527,8 @@ function spawnVader(id, init = false) {
         }
         return false;
     };
-    let problem = getProblem();
-    let vader = createVader(id, problem.factA, problem.factB, problem.operator ?? selectedOperator);
+    const problem = getProblem();
+    const vader = createVader(id, problem.factA, problem.factB, problem.operator ?? selectedOperator);
     const container = document.getElementById("vaderContainer");
     if (container.querySelectorAll("#gameContainer .active").length === 0)
         vader.classList.add("active");
@@ -432,8 +540,33 @@ function spawnVader(id, init = false) {
         vader.setAttribute("data-dir", direction);
         const s = parseFloat(vader.getAttribute("data-speed")) * 8; //Much faster than reg vader
         vader.setAttribute("data-speed", s); //8X speed
+    } else if (selectedOperator === "ULTRA" 
+            && score >= ultraModeSettings.rotate.minScore 
+            && Math.random() < ultraModeSettings.rotate.chance) {
+        vader.classList.add("rotate" + (Math.random() < 0.5 ? "CW" : "CCW"));
+    } else if (forceDivebomber
+            || (selectedOperator === "ULTRA"
+            && score >= ultraModeSettings.divebomb.minScore
+            && Math.random() < ultraModeSettings.divebomb.chance)) {
+        vader.classList.add("divebomb");
+        vader.setAttribute("data-boost", ultraModeSettings.divebomb.boost);
+        vader.setAttribute("data-speed", getSpeed() / 10);
+        vader.setAttribute("data-boost2", 0);
+        vader.setAttribute
     }
     container.appendChild(vader);
+    
+    //Adjust initial position now that size can be calculated
+    const size = vader.getBoundingClientRect();
+    if (vader.classList.contains("runner")) {
+        if (parseInt(vader.getAttribute("data-dir")) === -1)
+            vader.style.left = "-" + (size.width * 1.3) + "px"; //Multiplier ensure orbiters are off-screen
+        else
+            vader.style.left = window.innerWidth + (size.width * 1.2) + "px";
+    } else {
+        vader.style.top = "-" + size.height + "px"; //Start just above the viewport
+    }
+
     lastVaderSpawned = performance.now();
 }
 
@@ -442,8 +575,12 @@ function getProblem() {
         alert("No " + selectedOperator.toLowerCase() + " facts selected.");
         return null;
     }
-    const randomIndex = Math.floor(Math.random() * selectedProblems.length);
-    return selectedProblems[randomIndex];
+    const randomIx = Math.floor(Math.random() * selectedProblems.length);
+    if (selectedOperator === "ULTRA" && Math.random() < ultraModeSettings.stickyPickerChance && priorProblemIx !== null) {
+        return selectedProblems[priorProblemIx];
+    }
+    priorProblemIx = randomIx;
+    return selectedProblems[randomIx];
 }
 
 function createVader(id, factA, factB, op) {
@@ -480,7 +617,13 @@ function createVader(id, factA, factB, op) {
 function getSpeed(variance = 1) {
     //Variance = 1 allows some randomness to the speed,
     //but that's annoying when displaying a speed stat, so variance = 0 kills that
-    const difficulty = score / 3;
+    const calcDifficulty = function(s) {
+        if (s < 80) return s / 3; //Classic linear progression
+        const baseMilestone = 80 / 3;
+        const scaleFactor = 1.03; //Roughly 1.4X the old speed at 100, 2X at 120, 3X at 140, and 9X at 200
+        return baseMilestone * Math.pow(scaleFactor, (s - 80)); //Exponential
+    };
+    const difficulty = calcDifficulty(score);
     let rv = Math.round((Math.random() * variance * difficulty / 2 + difficulty) * 10) / 200;
     if (rv < 0.2) rv = 0.2; //Ensure a minimum speed
 
@@ -515,8 +658,8 @@ function getDelay() {
         and by 100 points, the delay is down to 1 second, which is insanely difficult.
     */
     let seconds = 460 / (score + 20) - 2.87 - hitCeiling;
-    if (seconds < 0.4 && hitCeiling > 0) seconds = 0.4; //If the user is hitting the ceiling, allow a faster rate
-    if (seconds < 0.7 && hitCeiling == 0) seconds = 0.7; //Ensure a minimum delay
+    if (seconds < 0.3 && hitCeiling > 0) seconds = 0.3; //If the user is hitting the ceiling, allow a faster rate
+    if (seconds < 0.5 && hitCeiling == 0) seconds = 0.5; //Ensure a minimum delay
     return seconds * 1000;
 }
 
@@ -569,7 +712,7 @@ function keyListener(e) {
         if (result.textContent.length === 1 && result.textContent === "\xa0") result.textContent = "";
         if (result.textContent.length < 3) {
             result.textContent += e.key;
-            playKeyboardPress(Math.floor(Math.random() * 3));
+            playSound.randomTypeTone();
         }
         if (multishotActive()) { //Copy pressed number to all related vaders
             for (const v of relatedVaders) {
@@ -613,15 +756,17 @@ function keyListener(e) {
             else vader.classList.remove("paused");
     } else if (e.key === "PageDown" && showStats) {
         //Debug: whatever I'm currently testing
-        //forceNextRunner = !forceNextRunner;
-        //spawnVader(lastId++, false);
+        //Testing divebomb
+        forceDivebomber = true;
+        spawnVader(lastId++);
+        forceDivebomber = false;
     }
 }
 
 class keyListenerHelper {
     static doEnter(activeVader, result) {
-        const getExpectedResult = (factA, factB) => {
-            switch (selectedOperator) {
+        const getExpectedResult = (factA, factB, op) => {
+            switch (op) {
                 case Operator.ADDITION:         return factA + factB;
                 case Operator.SUBTRACTION:      return factA - factB;
                 case Operator.MULTIPLICATION:   return factA * factB;
@@ -629,7 +774,7 @@ class keyListenerHelper {
             }
         };
         const facts = getFactsFromVader(activeVader);
-        const expectedResult = getExpectedResult(facts.factA, facts.factB);
+        const expectedResult = getExpectedResult(facts.factA, facts.factB, facts.op);
         const relatedVaders = multishotActive()
                 ? [activeVader, ...getRelatedVaders(activeVader)]
                 : [activeVader];
@@ -646,7 +791,9 @@ class keyListenerHelper {
                     y: parseInt(v.style.top) + v.offsetHeight - 60
                 });
             }
+            let shotMulti = false;
             if (multishotActive()) {
+                shotMulti = true;
                 multishots--;
                 hideOneOrbiter();
                 if (!multishotActive()) endMultishot();
@@ -655,11 +802,13 @@ class keyListenerHelper {
                 //Above condition: shouldn't be possible to shoot runner while multishot is active, 
                 //but somehow it happens.
                 multishots += multishotsAwarded;
+                if (selectedOperator === "ULTRA") multishots += 2; //Extra bonus for ULTRA mode
                 orbitDetails.movementMode = "transfer";
                 orbitDetails.initTransfer(activeVader);
             }
-            getNextActiveVader(activeVader.getAttribute("data-id"));
-            playKeyboardPress(3); //3 = the bass harmonic
+            getNextActiveVader();
+            playSound.bassTone();
+            if (shotMulti) playSound.boom(); else playSound.zap();
         } else {
             for (const [i, v] of relatedVaders.entries()) {
                 v.setAttribute("data-last-val", result.textContent);
@@ -672,7 +821,7 @@ class keyListenerHelper {
                     let dodgeDir = Math.floor(Math.random() * 2) || -1;
                     const left = parseInt(v.style.left);
                     const screenW = window.innerWidth;
-                    if ((left < 400 && dodgeDir < 0) || (left > (screenW - 400) && dodgeDir > 0))
+                    if ((left < screenW * 0.1 && dodgeDir < 0) || (left > (screenW * 0.8) && dodgeDir > 0))
                         dodgeDir *= -1; //Protect against dodging outside of window
                     const hs = Math.random() * 20 + 20; //20-40
                     v.setAttribute("data-horiz-speed", hs * dodgeDir);
@@ -687,12 +836,14 @@ class keyListenerHelper {
         paused = !paused;
         if (paused) {
             clearInterval(gameLoopInterval);
+            osk.enterState(osk.states.gamePaused);
             document.getElementById("paused").style.display = "block";
             let music = document.getElementById("gameMusic");
             music.volume = 0.1; //Lower volume when paused
             pausedStart = performance.now();
         } else {
             gameLoopInterval = setInterval(gameLoop, 1000 / idealCoreGameLoopFramesPerSec); //Resume the game loop
+            osk.enterState(osk.states.gameplay);
             document.getElementById("paused").style.display = "none";
             let music = document.getElementById("gameMusic");
             music.volume = 0.2;
@@ -701,9 +852,10 @@ class keyListenerHelper {
     }
 }
 
-function getNextActiveVader() {
+function getNextActiveVader(notThisVader = null) {
     //Get the lowest vader on screen
-    const vaders = Array.from(document.querySelectorAll("#gameContainer .vader:not(.correct)"));
+    const vaders = Array.from(document.querySelectorAll("#gameContainer .vader:not(.correct)"))
+        .filter(v => v !== notThisVader);
     
     let maxTop = -1000;
     let id = null;
@@ -717,8 +869,9 @@ function getNextActiveVader() {
         }
     }
     if (id != null) 
-        vaders.filter(v => v.getAttribute("data-id") === id)[0].classList.add("active");
+        vaders.filter(v => v.getAttribute("data-id") === id)[0].classList.add("active"); //Set active
     if (multishotActive()) initMultishot();
+    ultraModeSettings.teleport.last = performance.now();
 }
 
 function runnerOutOfBounds(vader) {
@@ -736,7 +889,7 @@ function runnerOutOfBounds(vader) {
 }
 
 function selectDifferentVader(direction) {
-    //Direction: -1 = left of current active vader, 1 = right
+    //Direction: -1 = left of current active vader, 1 = right, 0 = random
     const vaders = Array.from(document.querySelectorAll("#gameContainer .vader:not(.correct)"));
     if (vaders.length === 0) return;
     for (const v of vaders) v.classList.remove("related");
@@ -760,6 +913,7 @@ function selectDifferentVader(direction) {
         nearestVader.classList.add("active");
         if (multishotActive()) initMultishot();
     }
+    ultraModeSettings.teleport.last = performance.now();
 }
 
 function getRelatedVaders(activeVader) {
@@ -867,12 +1021,17 @@ function manageBackgroundMultis() {
 }
 
 function createMulti(init) {
+    const addOperator = () => {
+        if (selectedOperator === "ULTRA")
+            return Object.values(Operator)[Math.floor(Math.random() * Object.values(Operator).length)];
+        return selectedOperator;
+    }
     const multiWidth = 20;
     const left = Math.round(Math.random() * (window.innerWidth - multiWidth));
     const top = init ? Math.round(Math.random() * window.innerHeight) : window.innerHeight;
     let multi = document.createElement("div");
     multi.classList.add("multi");
-    multi.classList.add(selectedOperator);
+    multi.classList.add(addOperator());
     multi.style.left = left + "px";
     multi.style.top = top + "px";
     multi.style.fontSize = (Math.random() * 5 + 10) + "rem";
@@ -970,6 +1129,70 @@ function moveLaserParticles() {
     }
 }
 
+function createTeleportParticles(g, x1, y1, x2, y2) {
+    //Create small particles along the teleport path 
+    //with a small velocity in that direction.  Particles should
+    //not form a line like the laser but should be more spread out.
+    //Do not draw particles on the line 10% closest to the second point.
+    const numParticles = 30;
+    const spread = window.innerWidth / 20;
+    const speedAdjust = 0.7;
+    const angleVariance = 0.6; //radians
+    const maxT = 0.7;
+
+    for (let i = 0; i < numParticles; i++) {
+        let t = Math.random() * maxT;
+        let px = x1 + t * (x2 - x1) + (Math.random() * spread - spread / 2);
+        let py = y1 + t * (y2 - y1) + (Math.random() * spread - spread / 2);
+
+        //Get angle of the line from (x1, y1) to (x2, y2)
+        let angle = Math.atan2(y2 - y1, x2 - x1) + (Math.random() * angleVariance - angleVariance / 2);
+        let speed = (Math.random() + 1) * speedAdjust;
+        
+        let vx = Math.cos(angle) * speed;
+        let vy = Math.sin(angle) * speed;
+        let particle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        particle.setAttribute("cx", px);
+        particle.setAttribute("cy", py);
+        particle.setAttribute("vx", vx);
+        particle.setAttribute("vy", vy);
+        particle.style.animationDelay = (Math.random() * -10) + "s"; //Negative delay so there's no "jump"
+
+        //Add particle
+        g.append(particle);
+
+        //Schedule particle removal
+        setTimeout(() => { particle.remove(); }, 10000);
+    }
+}
+
+function createTeleportLandParticles(g, x, y) {
+    //Create a cloud puff at this position
+    const numParticles = 20;
+    const initDist = 30; //radius, px
+    const initV = 10; //px/frame
+    for (let i = 0; i < numParticles; i++) {
+        let angle = Math.random() * Math.PI * 2; //Full circle
+        let px = x + Math.cos(angle) * initDist;
+        let py = y + Math.sin(angle) * initDist;
+        let vx = Math.cos(angle) * 0.2;
+        let vy = Math.sin(angle) * 0.2;
+        let particle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        particle.setAttribute("cx", px);
+        particle.setAttribute("cy", py);
+        particle.setAttribute("vx", vx);
+        particle.setAttribute("vy", vy);
+        particle.classList.add("cloud"); //Changes from yellow sparks to black clouds
+        particle.style.animationDelay = (Math.random() * -10) + "s"; //Negative delay so there's no "jump"
+
+        //Add particle
+        g.append(particle);
+
+        //Schedule particle removal
+        setTimeout(() => { particle.remove(); }, 10000);
+    }
+}
+
 function showScreenTip(tipDetails) {
     //This is the yellow "+1" or "Clear!" that briefly appears on screen
     let tc = document.getElementById("tipContainer");
@@ -994,8 +1217,8 @@ function vaderIsSame(vader1, vader2) {
     let facts1 = getFactsFromVader(vader1);
     let facts2 = getFactsFromVader(vader2);
     return facts1.id !== facts2.id 
-        && ((facts1.factA === facts2.factA && facts1.factB === facts2.factB)
-        || (facts1.factA === facts2.factB && facts1.factB === facts2.factA));
+        && ((facts1.factA === facts2.factA && facts1.factB === facts2.factB && facts1.op === facts2.op)
+        ||  (facts1.factA === facts2.factB && facts1.factB === facts2.factA && facts1.op === facts2.op));
 }
 
 function initMultishot() {
@@ -1032,7 +1255,8 @@ function getFactsFromVader(vader) {
     const id = vader.getAttribute("id");
     const factA = parseInt(vader.querySelector(".factA").textContent);
     const factB = parseInt(vader.querySelector(".factB").textContent);
-    return { id, factA, factB };
+    const op = Object.values(Operator).find(o => vader.classList.contains(o)) ?? null;
+    return { id, factA, factB, op };
 }
 
 function networkFor(vader) {
@@ -1074,7 +1298,8 @@ function setTurretOperatorSign(operator) {
         ADDITION: ["turretHoriz", "turretVert"],
         SUBTRACTION: ["turretHoriz"],
         MULTIPLICATION: ["turretMultFwdSlash", "turretMultBckSlash"],
-        DIVISION: ["turretHoriz","turretDivDotUpper", "turretDivDotLower"]
+        DIVISION: ["turretHoriz","turretDivDotUpper", "turretDivDotLower"],
+        ULTRA: ["turretUltra"]
     };
 
     const allIds = [
@@ -1083,7 +1308,8 @@ function setTurretOperatorSign(operator) {
         "turretHoriz",
         "turretVert",
         "turretDivDotUpper",
-        "turretDivDotLower"
+        "turretDivDotLower",
+        "turretUltra"
     ];
 
     //Hide everything first
