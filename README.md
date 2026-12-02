@@ -81,7 +81,6 @@ The game is built entirely in HTML, JavaScript, and CSS.  There are some inline 
             - Mixes all four operators together
             - Uses a random subset of all facts on the 12x12 grid
             - Mixes all formats together
-            - TODO: draw turret
             - Has its own high score list
             - Bonuses:
                 - Higher chance of a problem being a runner
@@ -92,7 +91,6 @@ The game is built entirely in HTML, JavaScript, and CSS.  There are some inline 
                     somewhere else (higher) on the screen, losing the active lock
                 - When score > 50, there's a chance of dive-bombers
                 - When score > 60, rotate problems 90 or -90 degrees
-                - TODO: when score > 80, occasionally change facts on non-active problems
     - Bug fixes:
         - Problems no longer shift off the screen
         - Runners no longer take forever to appear when the score is less than 20
@@ -166,13 +164,19 @@ The game is built entirely in HTML, JavaScript, and CSS.  There are some inline 
     - Menu enhancements:
         - New operator selection menu
         - New format selection menu
-        - Presets are now per-operator (you can define different presets for addition and multiplication)
+        - Presets are now per-operator (you can define different presets for 
+            addition and multiplication)
         - High scores are now per-operator
     - Bug fixes: displaying and saving presets and high scores now work for first-time users
 
 ## Assets
 
-One asset is used, a royalty-free MP3 file ["Soft - Soft Music"](https://pixabay.com/music/upbeat-calm-soft-background-music-357212/) (originally titled "Calm Soft Background Music") by [Viacheslav Starostin aka original_soundtrack](https://pixabay.com/users/original_soundtrack-50153119/), found on [Pixabay.com](https://pixabay.com). Direct download of file is [here](https://cdn.pixabay.com/download/audio/2025/06/09/audio_2feeb02bcd.mp3?filename=calm-soft-background-music-357212.mp3).
+One asset is used, a royalty-free MP3 file 
+["Soft - Soft Music"](https://pixabay.com/music/upbeat-calm-soft-background-music-357212/) 
+(originally titled "Calm Soft Background Music") by 
+[Viacheslav Starostin aka original_soundtrack](https://pixabay.com/users/original_soundtrack-50153119/), 
+found on [Pixabay.com](https://pixabay.com). Direct download of file is 
+[here](https://cdn.pixabay.com/download/audio/2025/06/09/audio_2feeb02bcd.mp3?filename=calm-soft-background-music-357212.mp3).
 
 Retro Zap Sound 06 https://pixabay.com/sound-effects/technology-retro-zap-sound-06-474813/
 

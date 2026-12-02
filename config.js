@@ -153,23 +153,3 @@ const ultraModeSettings = {
 
     increaseChancesMinScore: 100, increaseChanceFactor: 3, //Multiply chances above by this
 };
-
-const gameState = {
-    score: 0,
-    selectedOperator: Operator.MULTIPLICATION,
-    selectedFormat: Format.STACKED,
-    facts: [],
-    fullscreen: false,
-    paused: false,
-    gameover: false,
-    hitCeiling: 0,
-    autoSolve: false,
-    autoSolveInProgress: false,
-
-    features: {
-        teleport:   { unlocked: false, multiplier: 1 },
-        divebomb:   { unlocked: false, multiplier: 1 },
-        rotate:     { unlocked: false, multiplier: 1 },
-        factchange: { unlocked: false, multiplier: 1 },
-    }
-}
